@@ -1431,28 +1431,97 @@ function newEvent(type){
  let v={};if(SCHEMA[type])for(const f of SCHEMA[type])v[f[0]]=f[3];else if(copy)v=clone(copy.v??{});else for(const f of schemaOf(type)||[])v[f[0]]=f[3];
  edit(()=>{const e={t:r3(snapMs(S.pos)),e:type,v};D().events.push(e);S.ev=e;S.nt=null});
 }
+/* ---- Tarjetas de evento: -/+ y curva ---- */
+const EV_STEP={zoom:.05,scroll:.1,duration:1,x:10,y:10,intensity:.1,rate:1,offset:.25},EV_MIN={zoom:0,scroll:0,duration:0,intensity:0,rate:0};
+const EV_EASE={linear:'Lineal',INSTANT:'Instante',CLASSIC:'Clásico'};
+/* CLASSIC es el seguimiento suave del juego: su dibujo es aproximado */
+const curveAt=(n,dir,p)=>n==='INSTANT'?(p>0?1:0):n==='CLASSIC'?(1-Math.exp(-5*p))/(1-Math.exp(-5)):easeF(n,dir,p);
+const hasDir=n=>!/^(linear|INSTANT|CLASSIC)$|(In|Out)$/.test(String(n));
+function curvePath(n,dir,w,h,mx,my){let d='';for(let i=0;i<=40;i++){const p=i/40;d+=(i?'L':'M')+(mx+p*(w-2*mx)).toFixed(1)+' '+(h-my-curveAt(n,dir,p)*(h-2*my)).toFixed(1)}return d}
+function curvePreview(n,dir,secs){
+ const dur=Math.max(.35,Math.min(8,secs||.6)),total=dur+.6,xs=[],ys=[],ts=[];
+ for(let i=0;i<=40;i++){xs.push((10+i*5).toFixed(1));ys.push((78-curveAt(n,dir,i/40)*56).toFixed(1));ts.push((i/40*dur/total).toFixed(4))}
+ xs.push(xs[40]);ys.push(ys[40]);ts.push(1);
+ const an=(a,v)=>'<animate attributeName="'+a+'" values="'+v.join(';')+'" keyTimes="'+ts.join(';')+'" dur="'+total.toFixed(2)+'s" repeatCount="indefinite"/>';
+ const d=el('div');
+ d.innerHTML='<svg class="c70big" viewBox="0 0 220 100" fill="none" aria-hidden="true"><path d="M10 78H210M10 22H210" stroke="#4a3d80" stroke-dasharray="3 5"/><path d="'+curvePath(n,dir,220,100,10,22)+'" stroke="#ffe45c" stroke-width="3.5" stroke-linejoin="round"/><circle r="6" fill="#ff3fa4" stroke="#fff" stroke-width="2">'+an('cx',xs)+an('cy',ys)+'</circle></svg>';
+ return d.firstChild;
+}
+const evCard=(label,...kids)=>el('div',{className:'c70k'},el('span',{className:'c70l',textContent:label}),...kids);
+function stepper(label,get,set,step,{min,fmt,sub}={}){
+ const val=el('button',{type:'button',className:'c70v'}),info=el('small',{className:'c70s'});
+ const show=()=>{const v=get();val.textContent=fmt?fmt(v):String(r3(+v));info.textContent=sub?sub(+v):''};
+ const put=v=>{if(min!=null)v=Math.max(min,v);set(r3(v));show()};
+ const done=()=>{sortSong();side();if(window.MP&&MP.ready)MP.broadcastChart()};
+ const key=(txt,d)=>{
+  const b=el('button',{type:'button',className:'c70pm',textContent:txt}),bump=()=>put(+get()+d*step());
+  b.onpointerdown=ev=>{
+   if(ev.button)return;ev.preventDefault();snap();bump();
+   let iv=0;
+   const stop=()=>{clearTimeout(wait);clearInterval(iv);removeEventListener('pointerup',stop);removeEventListener('pointercancel',stop);done()};
+   const wait=setTimeout(()=>iv=setInterval(()=>b.isConnected?bump():stop(),90),380);
+   addEventListener('pointerup',stop);addEventListener('pointercancel',stop);
+  };
+  b.onclick=ev=>{if(ev.detail===0){snap();bump();done()}};
+  return b;
+ };
+ val.onclick=async()=>{
+  const s=await askText(label+':',r3(+get()));if(s===null||!String(s).trim())return;
+  const x=+String(s).replace(',','.');if(isNaN(x))return;
+  snap();put(x);done();
+ };
+ show();
+ return evCard(label,el('div',{className:'c70r'},key('−',-1),val,key('+',1)),info);
+}
 function evInspector(R){
  const e=S.ev;if(!e){R.append(note('Toca un evento en la línea de tiempo para editarlo. Arrástralo para cambiar su tiempo.'));return}
- R.append(H(String(e.e)),num('Tiempo (ms)',()=>e.t,v=>{e.t=Math.max(0,v);sortSong()},1));
- const sch=schemaOf(e.e);
- if(S.modSchema[e.e])R.append(note('Evento del mod: '+S.modSchema[e.e].title+' ('+S.modSchema[e.e].path.split('/').pop()+'). Su efecto se ve si el script se puede imitar.'));
- if(sch){
-  /* los eventos antiguos guardan un valor suelto en v */
-  const val=k=>typeof e.v==='object'&&e.v?e.v[k]:(k===sch[0][0]?e.v:undefined);
-  const put=(k,x)=>{if(typeof e.v!=='object'||!e.v)e.v=e.v===undefined?{}:{[sch[0][0]]:e.v};e.v[k]=x};
-  for(const[k,label,type,def]of sch){
-   const cur=val(k)??def;
-   if(type==='num')R.append(num(label,()=>val(k)??def,x=>put(k,x),.1));
-   else if(type==='bool')R.append(check(label,()=>!!cur,x=>edit(()=>put(k,x))));
-   else if(type==='text'){const i=el('input',{type:'text',value:cur});i.onchange=()=>edit(()=>put(k,i.value));R.append(el('label',{className:'f'},el('span',{textContent:label}),i))}
-   else{const opts=type.some(o=>String(o[0])===String(cur))?type:[...type,[cur,cur]];R.append(sel(label,opts,String(cur),x=>edit(()=>put(k,opts.find(o=>String(o[0])===x)[0]))))}
+ const mine=!!SCHEMA[e.e],box=el('div',{className:'c70ev'});
+ box.style.setProperty('--c',ROWSDEF[rowOfEv(e)][1]);
+ box.append(el('div',{className:'c70head',textContent:titleOf(e.e)}));
+ if(S.modSchema[e.e])box.append(note('Evento del mod: '+S.modSchema[e.e].title+' ('+S.modSchema[e.e].path.split('/').pop()+'). Su efecto se ve si el script se puede imitar.'));
+ box.append(stepper('Tiempo (ms)',()=>e.t,v=>e.t=v,()=>stepMsAt(e.t)*grid(),{min:0,fmt:v=>(v/1000).toFixed(3)+' s',sub:v=>r3(v)+' ms'}));
+ /* sin ficha conocida, las tarjetas salen de los propios datos */
+ const fields=schemaOf(e.e)||(e.v&&typeof e.v==='object'&&!Array.isArray(e.v)?Object.entries(e.v).filter(([,v])=>['number','boolean','string'].includes(typeof v)).map(([k,v])=>[k,k,typeof v==='number'?'num':typeof v==='boolean'?'bool':'text',v]):[]);
+ /* los eventos antiguos guardan un valor suelto en v */
+ const val=k=>typeof e.v==='object'&&e.v?e.v[k]:(k===fields[0]?.[0]?e.v:undefined);
+ const put=(k,x)=>{if(typeof e.v!=='object'||!e.v)e.v=e.v===undefined?{}:{[fields[0][0]]:e.v};e.v[k]=x};
+ const isEase=(k,type)=>Array.isArray(type)&&/ease/i.test(k)&&k!=='easeDir';
+ const hasEase=fields.some(f=>isEase(f[0],f[2]));
+ const top=[],nums=el('div',{className:'c70g'}),rest=[],eases=[];
+ const chips=(opts,cur,set)=>el('div',{className:'c70chips'},...opts.map(o=>btn(String(o[1]),()=>edit(()=>set(o[0])),String(o[0])===String(cur))));
+ for(const[k,label,type,def]of fields){
+  const cur=val(k)??def;
+  if(k==='easeDir'&&hasEase)continue;
+  if(type==='num'){
+   const st=mine?EV_STEP[k]??1:Number.isInteger(def)&&Number.isInteger(+cur)&&!/dur|time|alpha|zoom|scale|strength|amount|speed/i.test(k)?1:.1;
+   nums.append(stepper(label,()=>val(k)??def??0,x=>put(k,x),()=>st,{min:mine?EV_MIN[k]:undefined,sub:mine&&k==='duration'?v=>'≈ '+(v*stepMsAt(e.t)/1000).toFixed(2)+' s':undefined}));
+  }else if(type==='bool')rest.push(evCard(label,chips([[true,'Sí'],[false,'No']],!!cur,x=>put(k,x))));
+  else if(type==='text'){const i=el('input',{type:'text',value:cur??''});i.onchange=()=>edit(()=>put(k,i.value));rest.push(evCard(label,i))}
+  else{
+   const opts=type.some(o=>String(o[0])===String(cur))?type:[...type,[cur,cur]];
+   if(isEase(k,type)){
+    const dirF=fields.find(f=>f[0]==='easeDir'),dir=(dirF?val('easeDir')??dirF[3]:'In')||'In';
+    const durF=fields.find(f=>f[0]==='duration'),dur=durF?+(val('duration')??durF[3]):0;
+    const grid2=el('div',{className:'c70eases'},...opts.map(([v])=>{
+     const b=el('button',{type:'button',className:String(v)===String(cur)?'on':'',onclick:()=>edit(()=>put(k,v))});
+     b.innerHTML='<svg viewBox="0 0 44 40" aria-hidden="true"><path d="'+curvePath(v,dir,44,40,5,10)+'"/></svg>';
+     b.append(el('span',{textContent:EV_EASE[v]||String(v)}));return b;
+    }));
+    const card=evCard(label,curvePreview(cur,dir,mine?dur*stepMsAt(e.t)/1000:dur));
+    if(cur==='CLASSIC')card.append(el('small',{className:'c70s',textContent:'Seguimiento suave del juego (dibujo aproximado)'}));
+    if(dirF&&hasDir(cur))card.append(chips(dirF[2],dir,x=>put('easeDir',x)));
+    card.append(grid2);eases.push(card);
+   }else if(opts.length>12)top.push(evCard(label,sel('',opts,String(cur),x=>edit(()=>put(k,opts.find(o=>String(o[0])===x)[0])))));
+   else top.push(evCard(label,chips(opts,cur,x=>put(k,x))));
   }
  }
- if(/^Shader_/.test(String(e.e)))window.__shaderPrev(R,e);
+ box.append(...top);if(nums.childElementCount)box.append(nums);box.append(...rest,...eases);
+ if(/^Shader_/.test(String(e.e)))window.__shaderPrev(box,e);
  const ta=el('textarea',{rows:5,value:JSON.stringify(e.v??{},null,1)});
  ta.onchange=()=>{let j;try{j=JSON.parse(ta.value)}catch(x){alert('JSON inválido: '+x.message);return}edit(()=>e.v=j)};
- R.append(note(sch?'Datos completos (JSON)':'Evento personalizado: edita sus datos (JSON)'),ta,
-  el('div',{className:'row'},btn('Ir',()=>seek(e.t)),btn('Al cursor',()=>edit(()=>e.t=r3(snapMs(S.pos)))),btn('Duplicar',()=>edit(()=>{const c=clone(e);c.t=r3(e.t+stepMsAt(e.t)*4);D().events.push(c);S.ev=c})),btn('Borrar',()=>edit(()=>{D().events.splice(D().events.indexOf(e),1);S.ev=null}))));
+ box.append(el('details',{open:!fields.length},el('summary',{textContent:'Datos (JSON)'}),ta),
+  el('div',{className:'c70acts'},btn('Ir',()=>seek(e.t)),btn('Al cursor',()=>edit(()=>e.t=r3(snapMs(S.pos)))),btn('Duplicar',()=>edit(()=>{const c=clone(e);c.t=r3(e.t+stepMsAt(e.t)*4);D().events.push(c);S.ev=c})),Object.assign(btn('Borrar',()=>edit(()=>{D().events.splice(D().events.indexOf(e),1);S.ev=null})),{className:'del'})));
+ R.append(box);
 }
 
 /* ---------- paneles ---------- */
@@ -3876,15 +3945,19 @@ async function autosave(force){
  const sig=sigNow()+'|'+JSON.stringify(portState()).length;
  if(!force&&sig===lastSig)return;
  saving=true;setStat('Guardando…');
+ const mod=S.mod,name=S.modName,songs=S.songs.slice();let ok=true;
+ if(!mod.__vsid)mod.__vsid='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+ if(S.dirty.size+S.added.size)mod.__vskeep=true;
  try{
   await flushDirty();
-  const blob=await S.mod.generateAsync({type:'blob',compression:'STORE'});
-  await DB.set('project',{name:S.modName,blob,savedAt:Date.now()});
+  const blob=await mod.generateAsync({type:'blob',compression:'STORE'});
+  await DB.set('project',{name,blob,savedAt:Date.now(),id:mod.__vsid});
+  if(mod.__vskeep)try{await window.__libPut?.(mod,name,songs,blob)}catch(e){if(!mod.__vsfull){mod.__vsfull=true;alert('No se pudo guardar en Mis charts (¿falta espacio?).')}}
   await DB.set('port',portState());
   if(S.psych&&psychSaved!==S.psych.blob&&S.psych.blob&&S.psych.blob.size<=LAZYZ.lim){await DB.set('psych',{name:S.psych.name,blob:S.psych.blob});psychSaved=S.psych.blob}
-  lastSig=sig;S.saved={name:S.modName,savedAt:Date.now()};setStat('Guardado ✓ '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
- }catch(e){setStat('No se pudo guardar')}
- saving=false;
+  lastSig=sig;S.saved={name,savedAt:Date.now()};setStat('Guardado ✓ '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+ }catch(e){ok=false;setStat('No se pudo guardar')}
+ saving=false;return ok;
 }
 let autoT=0;
 function setAutosave(sec){clearInterval(autoT);autoT=setInterval(()=>autosave(),sec*1000)}
@@ -3898,7 +3971,7 @@ async function restoreProject(){
   const ps=await DB.get('psych').catch(()=>null);
   if(ps){const z=await JSZip.loadAsync(ps.blob);await scanPsych(z,ps.name,ps.blob);psychSaved=ps.blob}
   const pt=await DB.get('port').catch(()=>null);if(pt)Object.assign(PORT,pt);
-  await openZip(zip,p.name,'create');lastSig=sigNow()+'|'+JSON.stringify(portState()).length;
+  zip.__vsid=p.id;zip.__vskeep=true;await openZip(zip,p.name,'create');lastSig=sigNow()+'|'+JSON.stringify(portState()).length;
  }catch(e){alert('No se pudo restaurar: '+e.message)}
 }
 async function clearSaved(){if(!(await askOk('¿Borrar el proyecto guardado en este navegador?')))return;for(const k of['project','psych','port'])await DB.del(k).catch(()=>{});S.saved=null;psychSaved=null;side()}
@@ -8200,7 +8273,7 @@ b.onclick=()=>setView('shaders');
 </script>
 <script>
 (()=>{
- const t=$('#title'),m=$('#fmenu'),w=$('#wipe'),list=$('#flist');let busy=false;
+ const t=$('#title'),m=$('#fmenu'),w=$('#wipe'),list=$('#flist');let busy=false,fromHome=false;
  const wipe=fn=>{if(busy)return;busy=true;w.classList.add('go');setTimeout(fn,400);setTimeout(()=>{w.classList.remove('go');busy=false},820)};
  for(const box of[t,m])for(let i=0;i<28;i++){const d=el('i',{className:'pt'}),z=3+Math.random()*6;
   d.style.cssText=`left:${Math.random()*100}%;width:${z}px;height:${z}px;color:${['#24d8ee','#ff3fa4','#ffe45c','#a26bff'][i%4]};animation-duration:${4+Math.random()*6}s;animation-delay:-${Math.random()*9}s`;box.prepend(d)}
@@ -8237,7 +8310,7 @@ b.onclick=()=>setView('shaders');
   cur.onclick=()=>{const it=items[i],isPlay=it.b.id==='play',resume=isPlay&&P&&P.state==='pause';
    if(isPlay&&!resume){if(!S.mod){hint.textContent='Load a mod first (Files).';return}if(!S.songs.length){hint.textContent='This ZIP has no songs with a chart.';return}}
    if(!isPlay&&P)quitPlay();
-   Music.stop();hideSide();wipe(()=>{m.classList.remove('show');it.b.click()})};
+   fromHome=false;Music.stop();hideSide();wipe(()=>{m.classList.remove('show');it.b.click()})};
   const prev=el('button',{className:'fprev',type:'button',textContent:'‹',onclick:()=>step(-1)});
   const nextb=el('button',{className:'fnext',type:'button',textContent:'›',onclick:()=>step(1)});
   list.replaceChildren(cnt,el('div',{className:'frow'},prev,cur,nextb),hint);
@@ -8245,14 +8318,15 @@ b.onclick=()=>setView('shaders');
  }
  const sides=[mute,mgear,mcol],hideSide=()=>sides.forEach(b=>b.classList.remove('show'));
  const menu=()=>{build();m.classList.add('show');sides.forEach(b=>b.classList.add('show'));Music.start()};
- t.onclick=()=>{Music.start();wipe(()=>{t.style.display='none';document.body.classList.remove('ontitle');menu()})};
+ t.onclick=()=>{Music.start();wipe(()=>{t.style.display='none';document.body.classList.remove('ontitle');menu();window.__home?.()})};
  const toTitle=()=>wipe(()=>{m.classList.remove('show');hideSide();t.style.display='';document.body.classList.add('ontitle')});
  /* al salir de un editor: el juego se pausa (se puede reanudar) y la canción se detiene */
  const stopForExit=()=>{try{playMenu.token++;msShow('Off')}catch(e){}
   if(P){if(P.state==='run'||P.state==='count')pausePlay();else if(P.state!=='pause')quitPlay()}
   pui.hidden=true;try{leaveFull()}catch(e){}
   try{S.audio.forEach(a=>a.pause());S.run=false;stopSong()}catch(e){}};
- const leave=()=>wipe(menu);
+ const leave=()=>wipe(()=>{menu();if(fromHome)window.__home?.()});
+ window.__vsEnter=fn=>{fromHome=true;if(P)quitPlay();Music.stop();hideSide();wipe(()=>{m.classList.remove('show');fn()})};
  let asking=false;
  async function exit(){
   if(asking)return;
@@ -9319,6 +9393,7 @@ const DOODLE=[
  SV('<path d="M8 30C8 2 40 2 40 30"/><rect x="4" y="27" width="11" height="17" rx="5" fill="#a26bff"/><rect x="33" y="27" width="11" height="17" rx="5" fill="#a26bff"/>','0 0 48 48')
 ];
 /*FIN-ART*/
+window.__art={MASCOT,ART};
 const TIP={chart:'¡A poner notas!',camera:'Luces, cámara…',stage:'Arma tu escenario',anim:'Dale movimiento',notes:'Notas con estilo',mods:'¿Qué mod abrimos?',port:'De Psych a V-Slice',play:'¡Probemos tu mod!',menu:'Tu menú, a tu gusto',shader:'Ponle color',mirror:'Que brille',events:'Momentos especiales',star:'¡Vamos a crear!'};
 const KIND=[[/rtx|reflec|reflej/i,'mirror'],[/shader/i,'shader'],[/event/i,'events'],[/menu|menú/i,'menu'],[/mod/i,'mods'],[/port/i,'port'],[/anim/i,'anim'],[/stage|escenario/i,'stage'],[/note|nota|hold/i,'notes'],[/chart/i,'chart'],[/camera|c[aá]mara/i,'camera'],[/play|jugar/i,'play']];
 
@@ -9422,6 +9497,207 @@ addEventListener('pointerdown',e=>{
 },true);
 addEventListener('pointerup',e=>{if(!editing(e))return;const b=before,x=e.clientX,y=e.clientY;setTimeout(()=>{if(S.song&&notes().length>b)spark(x,y,'#ffe45c')},0)},true);
 const bar=document.getElementById('c50bar');if(bar)bar.prepend(div('c60mini',MASCOT));
+})();
+</script>
+<script id="c70-extra">
+/* ===== Mis charts (inicio) y estilo de las tarjetas de evento ===== */
+(()=>{
+'use strict';
+const mk=(tag,props,...kids)=>{const e=Object.assign(document.createElement(tag),props||{});e.append(...kids);return e};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const newId=()=>'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+
+document.head.append(mk('style',{textContent:`
+#c70open{position:absolute;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:5;border:2px solid #7a52e0;border-radius:999px;background:#1c1533;color:#fff;font:800 14px system-ui,sans-serif;padding:9px 18px}
+#c70home{position:fixed;inset:0;z-index:97;display:flex;flex-direction:column;box-sizing:border-box;padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left));background:radial-gradient(90% 70% at 10% 0,#3a1c6b,transparent),radial-gradient(70% 60% at 100% 100%,#4a1440,transparent),#100c20;color:#fff;font-family:system-ui,sans-serif}
+#c70home[hidden]{display:none}
+.c70top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:10px}
+.c70top h2{margin:0;flex:1;font:900 italic 24px 'Arial Black',Impact,sans-serif;text-transform:uppercase;text-shadow:3px 3px 0 #000}
+.c70top button{border:2px solid #514b6d;border-radius:999px;background:#1c1a27;color:#fff;font:700 13px system-ui,sans-serif;padding:8px 14px}
+.c70top button.go{background:#24d8ee;border-color:#24d8ee;color:#10202a}
+.c70list{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;align-content:start;padding:2px 2px calc(16px + env(safe-area-inset-bottom))}
+.c70card{position:relative;display:flex;flex-direction:column;border-radius:16px;background:#1d1736;border:2px solid #3d3266;border-top:5px solid var(--c);overflow:hidden;animation:c70in .28s cubic-bezier(.34,1.45,.64,1) backwards}
+.c70card.busy{opacity:.5;pointer-events:none}
+.c70card>.c70go{display:flex;flex-direction:column;gap:4px;border:0;background:none;color:inherit;text-align:left;padding:8px 10px 4px;font:inherit;min-width:0}
+.c70go svg{width:100%;height:52px;background:#0f0b1f;border-radius:10px}
+.c70go b{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c70go small{color:#bdb3e0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c70foot{display:flex;align-items:center;gap:4px;padding:0 6px 6px 10px}
+.c70foot i{font:700 10px system-ui,sans-serif;font-style:normal;text-transform:uppercase;background:#342a60;border-radius:6px;padding:3px 6px}
+.c70foot span{flex:1;text-align:right;color:#8d83b5;font-size:10px}
+.c70foot button{border:0;background:none;color:#ff8da1;font-size:15px;padding:5px 8px}
+.c70new{min-height:130px;align-items:center;justify-content:center;gap:6px;border:2px dashed #7a52e0;background:#1d173688;color:#fff;font:800 15px system-ui,sans-serif;border-radius:16px;display:flex;flex-direction:column}
+.c70new em{font-style:normal;font-size:38px;line-height:1;color:#ffe45c}
+.c70empty{display:flex;align-items:center;gap:10px;color:#bdb3e0;font-size:13px}
+.c70empty svg{width:96px;flex:none;overflow:visible}
+@keyframes c70in{from{opacity:0;translate:0 14px}}
+
+.c70ev{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.c70head{border-left:6px solid var(--c);background:#2a2150;border-radius:10px;padding:8px 10px;font:900 15px system-ui,sans-serif}
+.c70k{background:#221a3d;border:1px solid #4a3d80;border-radius:12px;padding:7px 8px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.c70l{font:700 11px system-ui,sans-serif;text-transform:uppercase;color:#bdb3e0}
+.c70g{display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));gap:8px}
+.c70r{display:flex;align-items:center;gap:4px}
+.c70ev .c70pm{flex:none;width:36px;height:36px;padding:0;border:0;border-radius:10px;background:var(--c);color:#160f28;font:900 22px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+.c70ev .c70v{flex:1;min-width:0;height:36px;padding:0 2px;border:0;background:none;color:#fff;font:900 17px system-ui,sans-serif}
+.c70s{color:#8d83b5;font-size:10px;text-align:center}
+.c70chips{display:flex;flex-wrap:wrap;gap:5px}
+.c70ev .c70chips button{flex:1 1 auto;border:2px solid #4a3d80;border-radius:10px;background:#181230;color:#fff;font:700 12px system-ui,sans-serif;padding:7px 8px}
+.c70ev .c70chips button.on{background:var(--c);border-color:var(--c);color:#160f28}
+.c70big{width:100%;background:#0f0b1f;border-radius:10px}
+.c70eases{display:grid;grid-template-columns:repeat(auto-fill,minmax(56px,1fr));gap:5px}
+.c70ev .c70eases button{display:flex;flex-direction:column;align-items:center;min-width:0;padding:3px 1px;border:2px solid #3d3266;border-radius:10px;background:#181230;color:#bdb3e0;font:700 9px system-ui,sans-serif}
+.c70eases svg{width:100%;height:34px;fill:none;stroke:#8d83b5;stroke-width:2.5}
+.c70ev .c70eases button.on{border-color:var(--c);color:#fff}
+.c70eases button.on svg{stroke:var(--c)}
+.c70eases span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.c70ev details summary{color:#bdb3e0;font-size:12px;padding:4px 0}
+.c70ev textarea{width:100%;box-sizing:border-box}
+.c70acts{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
+.c70ev .c70acts button{border:2px solid #4a3d80;border-radius:10px;background:#221a3d;color:#fff;font:700 12px system-ui,sans-serif;padding:8px 4px}
+.c70ev .c70acts button.del{border-color:#e8435f;color:#ff8da1}
+@media (prefers-reduced-motion:reduce){.c70card{animation:none}}
+`}));
+
+/* ---------- biblioteca (IndexedDB) ---------- */
+const libList=async()=>(await DB.get('lib'))||[];
+const songsOf=zip=>Object.keys(zip.files).sort().flatMap(p=>{const m=p.match(/^(.*?)data\/songs\/([^\/]+)\/\2-chart(-[^\/]+)?\.json$/);return m?[{path:p,id:m[2],label:m[2]+(m[3]?' ('+m[3].slice(1)+')':'')}]:[]});
+async function summary(zip,o){
+ const s={path:o.path,label:o.label,title:o.id,bpm:0,diffs:[],notes:0,p:[],o:[]};
+ try{
+  const c=parseJSON(await zip.file(o.path).async('string'));
+  const mp=o.path.replace(/-chart((-[^\/]+)?\.json)$/,'-metadata$1');
+  if(zip.file(mp))try{const m=parseJSON(await zip.file(mp).async('string'));s.title=m.songName||o.id;s.bpm=m.timeChanges?.[0]?.bpm||0}catch(e){}
+  s.diffs=Object.keys(c.notes||{});
+  const list=c.notes?.[s.diffs.includes('hard')?'hard':s.diffs[0]]||[];
+  const end=list.reduce((a,n)=>Math.max(a,n.t),1);
+  s.notes=list.length;s.p=Array(32).fill(0);s.o=Array(32).fill(0);
+  for(const n of list)(n.d<4?s.p:s.o)[Math.max(0,Math.min(31,Math.floor(n.t/end*32)))]++;
+ }catch(e){}
+ return s;
+}
+async function libPut(zip,name,songs,blob){
+ if(!songs.length||zip.__vsgone)return;
+ const entry={id:zip.__vsid,name,savedAt:Date.now(),songs:[]};
+ for(const o of songs)entry.songs.push(await summary(zip,o));
+ await DB.set('lib:'+entry.id,blob);
+ await DB.set('lib',[entry,...(await libList()).filter(x=>x.id!==entry.id)]);
+}
+window.__libPut=libPut;
+/* el proyecto que ya estaba guardado antes entra a la lista una sola vez */
+async function migrate(){
+ const p=await DB.get('project');
+ if(!p||p.id||!p.blob)return;
+ const zip=await JSZip.loadAsync(p.blob);zip.__vsid=newId();
+ await libPut(zip,p.name,songsOf(zip),p.blob);
+ await DB.set('project',{...p,id:zip.__vsid});
+}
+async function saveCurrent(){
+ if(!S.mod)return true;
+ while(saving)await sleep(100);
+ if(!(S.dirty.size+S.added.size))return true;
+ if(!SET.auto&&!(await askOk('¿Guardar los cambios de '+S.modName+' y abrir el otro?')))return false;
+ if((await autosave(true))!==false)return true;
+ return askOk('No se pudo guardar '+S.modName+'. ¿Abrir otro igual y perder los cambios?');
+}
+
+/* ---------- pantalla ---------- */
+const box=mk('div',{id:'c70home',hidden:true});
+document.body.append(box);
+$('#fmenu').append(mk('button',{type:'button',id:'c70open',textContent:'♫ Mis charts',onclick:()=>show()}));
+let token=0,busy=false;
+const hide=()=>{box.hidden=true};
+function show(){box.hidden=false;render()}
+window.__home=show;
+
+const guard=fn=>async(...a)=>{if(busy)return;busy=true;try{await fn(...a)}catch(e){alert('Error: '+(e&&e.message||e))}finally{busy=false}};
+function enter(o,askAudio){
+ hide();
+ window.__vsEnter(async()=>{
+  S.pick=o;await setView('chart');
+  if(askAudio&&await askOk('¿Subir ahora el Inst.ogg (la música)?'))uploadAudio('Inst.ogg');
+ });
+}
+const openChart=guard(async(entry,song,card)=>{
+ card.classList.add('busy');
+ try{
+  if(S.mod?.__vsid!==entry.id){
+   if(!(await saveCurrent()))return;
+   const blob=await DB.get('lib:'+entry.id);
+   if(!blob)return alert('No encontré ese chart guardado.');
+   const zip=await JSZip.loadAsync(blob);zip.__vsid=entry.id;zip.__vskeep=true;
+   await openZip(zip,entry.name,'create');
+  }
+  enter(S.songs.find(s=>s.path===song.path)||S.songs[0]);
+ }finally{card.classList.remove('busy')}
+});
+const newChart=guard(async()=>{
+ const name=((await askText('Nombre de la canción:','Mi canción'))||'').trim();if(!name)return;
+ const bpm=+String((await askText('BPM (luego puedes usar “BPM auto”):','120'))??'').replace(',','.');if(!(bpm>0))return;
+ const id=name.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||'cancion';
+ if(!(await saveCurrent()))return;
+ const z=new JSZip(),base='data/songs/'+id+'/'+id;
+ z.file('_polymod_meta.json',JSON.stringify({title:name,description:'Mod creado con Editores V-Slice',contributors:[{name:'Yo'}],homepage:'',api_version:'0.8.0',mod_version:'1.0.0',license:'Apache-2.0'},null,2));
+ z.file(base+'-chart.json',JSON.stringify(newChartData('normal',1),null,2));
+ z.file(base+'-metadata.json',JSON.stringify(newMetaData(id,{name,bpm}),null,2));
+ z.__vsid=newId();z.__vskeep=true;
+ await openZip(z,id+'.zip','create');
+ await autosave(true);
+ enter(S.songs[0],true);
+});
+const openFile=()=>pickFile('.zip',async f=>{
+ if(!(await saveCurrent()))return;
+ await loadMod(f);S.mod.__vskeep=true;
+ await autosave(true);render();
+ if(!S.songs.length)alert('Ese ZIP no tiene charts de V-Slice.');
+});
+const remove=guard(async entry=>{
+ const n=entry.songs.length;
+ if(!(await askOk('¿Borrar “'+entry.name+'” de Mis charts?'+(n>1?' Se borran sus '+n+' canciones.':'')+' No se puede deshacer.')))return;
+ while(saving)await sleep(100);
+ await DB.del('lib:'+entry.id);
+ await DB.set('lib',(await libList()).filter(x=>x.id!==entry.id));
+ const p=await DB.get('project');
+ if(p&&p.id===entry.id){await DB.del('project');S.saved=null}
+ if(S.mod&&S.mod.__vsid===entry.id)S.mod.__vsgone=true;
+ render();
+});
+
+function skyline(s){
+ const max=Math.max(1,...s.p,...s.o);let r='';
+ for(let i=0;i<32;i++){const a=Math.max(1.5,(s.p[i]||0)/max*25),b=Math.max(1.5,(s.o[i]||0)/max*25),x=i*6+1;
+  r+='<rect x="'+x+'" y="'+(29-a)+'" width="4" height="'+a+'" rx="2" fill="#24d8ee"/><rect x="'+x+'" y="31" width="4" height="'+b+'" rx="2" fill="#ff3fa4"/>'}
+ return'<svg viewBox="0 0 193 60" preserveAspectRatio="none" aria-hidden="true">'+r+'</svg>';
+}
+function card(entry,s,i){
+ const hue=[...s.title].reduce((a,c)=>(a*31+c.charCodeAt(0))%360,7);
+ const c=mk('div',{className:'c70card'});c.style.setProperty('--c','hsl('+hue+' 85% 65%)');c.style.animationDelay=Math.min(i,10)*35+'ms';
+ const go=mk('button',{type:'button',className:'c70go',onclick:()=>openChart(entry,s,c)});
+ go.innerHTML=skyline(s);
+ go.append(mk('b',{textContent:s.title}),mk('small',{textContent:(s.bpm?s.bpm+' BPM · ':'')+s.notes+' notas · '+entry.name}));
+ c.append(go,mk('div',{className:'c70foot'},...s.diffs.slice(0,3).map(d=>mk('i',{textContent:d})),
+  mk('span',{textContent:fmtTime(entry.savedAt)}),mk('button',{type:'button',textContent:'✕',title:'Borrar',onclick:()=>remove(entry)})));
+ return c;
+}
+async function render(){
+ const my=++token,list=mk('div',{className:'c70list'},mk('small',{textContent:'Cargando…'}));
+ box.replaceChildren(mk('div',{className:'c70top'},mk('h2',{textContent:'Mis charts'}),
+  mk('button',{type:'button',textContent:'Abrir ZIP',onclick:openFile}),
+  mk('button',{type:'button',className:'go',textContent:'Editores ›',onclick:hide})),list);
+ try{
+  while(saving)await sleep(120);
+  await migrate();
+  const lib=await libList();if(my!==token)return;
+  const plus=mk('button',{type:'button',className:'c70new',onclick:newChart},mk('em',{textContent:'+'}),mk('span',{textContent:'Nuevo chart'}));
+  let i=0;list.replaceChildren(plus,...lib.flatMap(e=>e.songs.map(s=>card(e,s,i++))));
+  if(!lib.length){const empty=mk('div',{className:'c70empty'});empty.innerHTML=window.__art?.MASCOT||'';empty.append(mk('span',{textContent:'Aún no hay charts guardados. Crea uno o abre un ZIP.'}));list.append(empty)}
+ }catch(e){if(my===token)list.replaceChildren(mk('small',{textContent:'No se pudieron leer tus charts: '+(e&&e.message||e)}))}
+}
+const back=window.__closePreview;
+window.__closePreview=()=>{
+ if(!box.hidden&&!document.getElementById('askov')){hide();return true}
+ return back?back():false;
+};
 })();
 </script>
 <script>if('serviceWorker' in navigator&&location.protocol==='https:')addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));</script>
